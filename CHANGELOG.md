@@ -67,6 +67,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+ - HTTP `/video` no longer leaves a server thread and a video-service borrow behind for every client that disconnects while no frames arrive (printer off or PPPP down); the stream now checks the client socket while it waits, as the WebSocket streams already do
+
 ## [1.13.0] - 2026-12-07
 
 ### Added

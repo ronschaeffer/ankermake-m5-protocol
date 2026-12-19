@@ -35,7 +35,9 @@ import math
 import os
 import re
 import secrets
+import select
 import shutil
+import socket
 import stat
 import subprocess
 import threading
@@ -988,6 +990,31 @@ def borrow_pppp(printer_index=None, ready=True):
 def _ws_connected(sock):
     """keep_streaming callback for app.svc.stream(): False once the client left."""
     return lambda: bool(getattr(sock, "connected", True))
+
+
+def _http_client_connected(environ):
+    """keep_streaming callback for a plain HTTP stream: False once the client closed.
+
+    A streaming response only notices a closed client when it next writes. While no
+    data arrives (printer off, PPPP down) nothing is written, so without this check
+    the generator, its server thread and its service borrow stay alive forever.
+    Peeks at the client socket without consuming anything. Returns None when the
+    server does not expose the socket (no check, the previous behaviour).
+    """
+    sock = environ.get("werkzeug.socket")
+    if sock is None:
+        return None
+
+    def check():
+        try:
+            readable, _, _ = select.select([sock], [], [], 0)
+            if not readable:
+                return True
+            return sock.recv(1, socket.MSG_PEEK) != b""
+        except (OSError, ValueError):
+            return False
+
+    return check
 
 
 def stream_mqtt(printer_index=None, maxsize=0, keep_streaming=None):
@@ -3078,12 +3105,16 @@ def video_download():
     for_timelapse = request.args.get("for_timelapse") == "1"
     printer_index = request.args.get("printer_index", default=app.config.get("printer_index", 0), type=int)
 
+    client_alive = _http_client_connected(request.environ)
+
     def generate():
         if not app.config["login"] or not _printer_video_supported(printer_index=printer_index):
             return
         vq = get_video_service(printer_index)
         if not vq:
-            for msg in stream_videoqueue(printer_index, maxsize=VIDEO_STREAM_QUEUE_MAX):
+            for msg in stream_videoqueue(
+                printer_index, maxsize=VIDEO_STREAM_QUEUE_MAX, keep_streaming=client_alive
+            ):
                 yield msg.data
             return
         if not for_timelapse and not getattr(vq, "video_enabled", False):
@@ -3096,7 +3127,9 @@ def video_download():
                     vq.await_ready()
                 except ServiceStoppedError:
                     return
-            for msg in stream_videoqueue(printer_index, maxsize=VIDEO_STREAM_QUEUE_MAX):
+            for msg in stream_videoqueue(
+                printer_index, maxsize=VIDEO_STREAM_QUEUE_MAX, keep_streaming=client_alive
+            ):
                 yield msg.data
         finally:
             vq.viewer_disconnected()
